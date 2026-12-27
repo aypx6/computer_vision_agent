@@ -31,6 +31,16 @@ export default function ImageViewport({
   const [downloading, setDownloading] = useState(false);
   const [hoveredIndex, setHoveredIndex] = useState(-1);
   const [overlayMode, setOverlayMode] = useState("full");
+  const [slowWarmupHint, setSlowWarmupHint] = useState(false);
+
+  useEffect(() => {
+    if (!loading) {
+      setSlowWarmupHint(false);
+      return undefined;
+    }
+    const id = window.setTimeout(() => setSlowWarmupHint(true), 2500);
+    return () => window.clearTimeout(id);
+  }, [loading]);
 
   useEffect(() => {
     return () => {
@@ -161,7 +171,7 @@ export default function ImageViewport({
             className="flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#07090f] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-600"
           >
             <Upload className="h-3.5 w-3.5 text-amber-400" />
-            Choose Image
+            Choose Photo
           </button>
           <input
             ref={fileInputRef}
@@ -195,7 +205,7 @@ export default function ImageViewport({
               className="flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#07090f] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-600 disabled:opacity-50"
             >
               <Download className="h-3.5 w-3.5 text-teal-400" />
-              {downloading ? "Exporting..." : "Annotated JPEG"}
+              {downloading ? "Saving..." : "Save Photo"}
             </button>
           )}
           <button
@@ -205,7 +215,7 @@ export default function ImageViewport({
             className="flex items-center gap-1.5 rounded-xl bg-amber-400 px-4 py-1.5 text-xs font-semibold text-slate-950 transition hover:bg-amber-300 disabled:opacity-50"
           >
             <Sparkles className="h-3.5 w-3.5" />
-            {loading ? "Analyzing..." : "Analyze Image"}
+            {loading ? "Scanning..." : "Scan Again"}
           </button>
         </div>
       </div>
@@ -258,7 +268,9 @@ export default function ImageViewport({
             {loading && (
               <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2 rounded-full border border-amber-400/40 bg-[#07090f]/90 px-3 py-1.5 text-xs font-medium text-amber-300 shadow-lg backdrop-blur">
                 <Loader2 className="h-3.5 w-3.5 animate-spin" />
-                Analyzing image...
+                {slowWarmupHint
+                  ? "Downloading AI models for first scan (1–2 min once)..."
+                  : "Scanning photo..."}
               </div>
             )}
           </div>
@@ -275,7 +287,7 @@ export default function ImageViewport({
               Drop a photo here or click to choose
             </p>
             <p className="text-xs text-slate-400">
-              Supports JPEG, PNG, and WEBP · Exif-aware &amp; zoom-verified
+              Supports JPEG, PNG, and WEBP photos
             </p>
           </button>
         )}

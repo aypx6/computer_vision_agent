@@ -1,6 +1,14 @@
 import React, { useState } from "react";
-import { Crosshair, Clock, Code2, Eye, Layers } from "lucide-react";
+import { Crosshair, Clock, Code2, Eye, Layers, ChevronDown, ChevronUp } from "lucide-react";
 import { getDetectionColor } from "../lib/overlay.js";
+
+function formatDirection(dir) {
+  if (!dir) return "Center";
+  return String(dir)
+    .split("-")
+    .map((word) => word.charAt(0).toUpperCase() + word.slice(1))
+    .join(" ");
+}
 
 export default function InspectorPanel({
   data,
@@ -12,7 +20,7 @@ export default function InspectorPanel({
   onPointAll,
   onClearSelection,
 }) {
-  const [rawOpen, setRawOpen] = useState(false);
+  const [detailsOpen, setDetailsOpen] = useState(false);
 
   const detections = data?.detections || [];
   const targets = data?.target_results || [];
@@ -21,42 +29,26 @@ export default function InspectorPanel({
   const hasSelection = selectedIndices.size > 0 || selectedLabels.size > 0;
 
   return (
-    <aside className="flex flex-col gap-3 rounded-2xl border border-slate-800/80 bg-[#0d121d] p-4 shadow-xl lg:max-h-[calc(100vh-180px)] lg:overflow-y-auto">
-      {/* Scene Summary */}
+    <aside className="flex flex-col gap-3 rounded-2xl border border-slate-800/80 bg-[#0d121d] p-4 shadow-xl md:max-h-[calc(100vh-170px)] md:overflow-y-auto">
+      {/* Plain Summary */}
       <div className="rounded-xl border border-slate-800/90 bg-[#07090f] p-3">
-        <div className="mb-1 flex items-center justify-between">
-          <span className="text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            Scene Summary
-          </span>
-          {data?.compute?.compute_target && (
-            <span className="rounded-md bg-slate-800 px-2 py-0.5 font-mono text-[10px] text-teal-300">
-              {data.compute.compute_target === "local_gpu" ? "Local GPU" : "Local CPU"}
-            </span>
-          )}
-        </div>
+        <span className="mb-1 block text-[11px] font-semibold uppercase tracking-wider text-slate-400">
+          What's in View
+        </span>
         <p className="text-xs leading-relaxed text-slate-200">
-          {data?.scene?.description || "Waiting for image or camera frames."}
+          {data?.scene?.description ||
+            (mode === "camera"
+              ? "Press Start Camera to begin detecting objects."
+              : "Choose or drop a photo to see what is inside.")}
         </p>
-        {data?.models_used?.length > 0 && (
-          <div className="mt-2 flex flex-wrap gap-1">
-            {data.models_used.map((m) => (
-              <span
-                key={m}
-                className="rounded-md border border-slate-800 bg-slate-900 px-2 py-0.5 text-[10px] text-slate-400"
-              >
-                {m}
-              </span>
-            ))}
-          </div>
-        )}
       </div>
 
-      {/* Target Matches */}
+      {/* Search Matches */}
       {targets.length > 0 && (
         <div className="space-y-2">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             <Crosshair className="h-3.5 w-3.5 text-amber-400" />
-            Target Matches
+            Search Results
           </div>
           <div className="space-y-1.5">
             {targets.map((item) => (
@@ -74,8 +66,8 @@ export default function InspectorPanel({
                   </div>
                   <div className="truncate text-[11px] text-slate-400">
                     {item.best_spatial
-                      ? `${item.best_spatial.direction} · (${item.best_spatial.center.x}, ${item.best_spatial.center.y})`
-                      : "Not localized in frame"}
+                      ? `Located: ${formatDirection(item.best_spatial.direction)}`
+                      : "Not seen in frame"}
                   </div>
                 </div>
                 <span
@@ -86,12 +78,8 @@ export default function InspectorPanel({
                   }`}
                 >
                   {item.found
-                    ? `×${item.count}${
-                        item.best_confidence != null
-                          ? ` · ${(item.best_confidence * 100).toFixed(0)}%`
-                          : ""
-                      }`
-                    : "MISSING"}
+                    ? `Found ×${item.count}`
+                    : "Not found"}
                 </span>
               </div>
             ))}
@@ -99,12 +87,12 @@ export default function InspectorPanel({
         </div>
       )}
 
-      {/* Detected Objects List */}
+      {/* Found Objects List */}
       <div className="space-y-2">
         <div className="flex items-center justify-between">
           <span className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             <Eye className="h-3.5 w-3.5 text-teal-400" />
-            Detected Objects ({detections.length})
+            Found Objects ({detections.length})
           </span>
           <div className="flex items-center gap-1">
             {detections.length > 0 && !showAll && (
@@ -113,7 +101,7 @@ export default function InspectorPanel({
                 onClick={onPointAll}
                 className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:border-slate-600"
               >
-                Point All
+                Show All
               </button>
             )}
             {(hasSelection || showAll) && (
@@ -122,7 +110,7 @@ export default function InspectorPanel({
                 onClick={onClearSelection}
                 className="rounded-md border border-slate-700 bg-slate-900 px-2 py-0.5 text-[10px] font-medium text-slate-300 hover:border-slate-600"
               >
-                Clear
+                Reset
               </button>
             )}
           </div>
@@ -130,7 +118,7 @@ export default function InspectorPanel({
 
         {!detections.length ? (
           <p className="rounded-xl border border-dashed border-slate-800 px-3 py-4 text-center text-xs text-slate-500">
-            No objects localized yet.
+            No objects detected yet.
           </p>
         ) : (
           <div className="space-y-1.5">
@@ -139,7 +127,7 @@ export default function InspectorPanel({
               const isSelected = selectedIndices.has(idx) || selectedLabels.has(norm);
               const isHighlighted = Boolean(d.is_target_match) || isSelected;
               const conf =
-                d.confidence == null ? "proposal" : `${(d.confidence * 100).toFixed(0)}%`;
+                d.confidence == null ? null : `${Math.round(d.confidence * 100)}%`;
 
               return (
                 <button
@@ -168,22 +156,24 @@ export default function InspectorPanel({
                       )}
                     </div>
                     <div className="text-[11px] text-slate-400">
-                      {d.spatial?.direction || "—"}
+                      {formatDirection(d.spatial?.direction)}
                     </div>
                   </div>
                   <div className="flex items-center gap-1.5">
                     <span className="text-[10px] text-slate-400">
-                      {isSelected ? "Pointing" : "Focus"}
+                      {isSelected ? "Focused" : "Tap to focus"}
                     </span>
-                    <span
-                      className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
-                        isHighlighted
-                          ? "bg-amber-400 text-slate-950"
-                          : "bg-teal-500/15 text-teal-300"
-                      }`}
-                    >
-                      {conf}
-                    </span>
+                    {conf && (
+                      <span
+                        className={`rounded-full px-2 py-0.5 font-mono text-[10px] font-semibold ${
+                          isHighlighted
+                            ? "bg-amber-400 text-slate-950"
+                            : "bg-teal-500/15 text-teal-300"
+                        }`}
+                      >
+                        {conf}
+                      </span>
+                    )}
                   </div>
                 </button>
               );
@@ -192,12 +182,12 @@ export default function InspectorPanel({
         )}
       </div>
 
-      {/* Live Scene Memory */}
+      {/* Recently Seen (Live Camera) */}
       {mode === "camera" && sceneMemory.length > 0 && (
         <div className="space-y-1.5">
           <div className="flex items-center gap-1.5 text-[11px] font-semibold uppercase tracking-wider text-slate-400">
             <Layers className="h-3.5 w-3.5 text-teal-400" />
-            Episodic Scene Memory
+            Recently Seen
           </div>
           <div className="grid grid-cols-2 gap-1.5">
             {sceneMemory.slice(0, 8).map((item) => (
@@ -210,7 +200,8 @@ export default function InspectorPanel({
                   <span className="font-mono text-[10px] text-teal-300">×{item.count}</span>
                 </div>
                 <div className="text-[10px] text-slate-500">
-                  {item.seconds_ago}s ago · {item.last_direction || "center"}
+                  {item.seconds_ago < 1 ? "Just now" : `${Math.round(item.seconds_ago)}s ago`} ·{" "}
+                  {formatDirection(item.last_direction)}
                 </div>
               </div>
             ))}
@@ -218,48 +209,66 @@ export default function InspectorPanel({
         </div>
       )}
 
-      {/* Stage Timings */}
-      {timings && (
-        <div className="space-y-1.5 rounded-xl border border-slate-800 bg-[#07090f] p-3">
-          <div className="flex items-center justify-between text-[11px] font-semibold uppercase tracking-wider text-slate-400">
-            <span className="flex items-center gap-1.5">
-              <Clock className="h-3.5 w-3.5 text-amber-400" />
-              Stage Timings
-            </span>
-            <span className="font-mono text-slate-200">
-              {Math.round(timings.total_ms || 0)} ms
-            </span>
-          </div>
-          <div className="space-y-1">
-            {Object.entries(timings)
-              .filter(([k]) => k !== "total_ms")
-              .map(([stage, ms]) => (
-                <div key={stage} className="flex items-center justify-between text-[11px]">
-                  <span className="text-slate-400">{stage.replace(/_ms$/, "")}</span>
-                  <span className="font-mono text-slate-200">{Number(ms).toFixed(1)} ms</span>
-                </div>
-              ))}
-          </div>
-        </div>
-      )}
-
-      {/* Raw JSON Toggle */}
+      {/* Optional Collapsed Technical Details */}
       <div className="rounded-xl border border-slate-800 bg-[#07090f]">
         <button
           type="button"
-          onClick={() => setRawOpen((v) => !v)}
-          className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-slate-300 hover:text-white"
+          onClick={() => setDetailsOpen((v) => !v)}
+          className="flex w-full items-center justify-between px-3 py-2 text-xs font-medium text-slate-400 hover:text-slate-200"
         >
           <span className="flex items-center gap-1.5">
-            <Code2 className="h-3.5 w-3.5 text-slate-400" />
-            Raw JSON Payload
+            <Code2 className="h-3.5 w-3.5" />
+            Technical Details
           </span>
-          <span className="text-[10px] text-slate-500">{rawOpen ? "Hide" : "Show"}</span>
+          {detailsOpen ? <ChevronUp className="h-3.5 w-3.5" /> : <ChevronDown className="h-3.5 w-3.5" />}
         </button>
-        {rawOpen && (
-          <pre className="max-h-60 overflow-auto border-t border-slate-800 p-3 font-mono text-[11px] leading-relaxed text-slate-300">
-            {data ? JSON.stringify(data, null, 2) : "No payload yet."}
-          </pre>
+
+        {detailsOpen && (
+          <div className="space-y-3 border-t border-slate-800 p-3">
+            {data?.models_used?.length > 0 && (
+              <div className="flex flex-wrap items-center gap-1">
+                {data.models_used.map((m) => (
+                  <span
+                    key={m}
+                    className="rounded-md border border-slate-800 bg-slate-900 px-2 py-0.5 text-[10px] text-slate-300"
+                  >
+                    {m}
+                  </span>
+                ))}
+                {data?.compute?.compute_target && (
+                  <span className="ml-auto font-mono text-[10px] text-teal-300">
+                    {data.compute.compute_target === "local_gpu" ? "GPU" : "CPU"}
+                  </span>
+                )}
+              </div>
+            )}
+
+            {timings && (
+              <div className="space-y-1">
+                <div className="flex items-center justify-between text-[11px] font-semibold text-slate-400">
+                  <span className="flex items-center gap-1">
+                    <Clock className="h-3 w-3 text-amber-400" />
+                    Processing Time
+                  </span>
+                  <span className="font-mono text-slate-200">
+                    {Math.round(timings.total_ms || 0)} ms
+                  </span>
+                </div>
+                {Object.entries(timings)
+                  .filter(([k]) => k !== "total_ms")
+                  .map(([stage, ms]) => (
+                    <div key={stage} className="flex items-center justify-between text-[11px]">
+                      <span className="text-slate-500">{stage.replace(/_ms$/, "")}</span>
+                      <span className="font-mono text-slate-300">{Number(ms).toFixed(1)} ms</span>
+                    </div>
+                  ))}
+              </div>
+            )}
+
+            <pre className="max-h-48 overflow-auto rounded-lg border border-slate-800/80 bg-[#05070c] p-2.5 font-mono text-[10px] leading-relaxed text-slate-400">
+              {data ? JSON.stringify(data, null, 2) : "No response payload yet."}
+            </pre>
+          </div>
         )}
       </div>
     </aside>

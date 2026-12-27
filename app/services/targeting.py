@@ -51,6 +51,15 @@ _GENERIC_FILLERS = {
     "frame",
 }
 
+ATTRIBUTE_MODIFIERS = {
+    "red", "blue", "green", "yellow", "black", "white", "gray", "grey",
+    "orange", "pink", "purple", "brown", "silver", "gold", "beige", "navy",
+    "dark", "bright", "light", "broken", "damaged", "cracked", "dented",
+    "empty", "full", "open", "closed", "wooden", "metal", "metallic",
+    "plastic", "glass", "leather", "fabric", "wet", "dirty", "clean",
+    "small", "tiny", "large", "big", "tall", "short", "old", "new",
+}
+
 
 def _clean_prompt_fragment(fragment: str) -> str:
     cleaned = " ".join(fragment.split()).strip(" ,.;:-")
@@ -131,6 +140,12 @@ def parse_targets(
     return deduped
 
 
+def has_attribute_modifier(text: str) -> bool:
+    """Return True when text includes color, material, size, or state adjectives."""
+    tokens = set(normalize_label(text).split())
+    return bool(tokens & ATTRIBUTE_MODIFIERS)
+
+
 def match_target_label(label: str, targets: Sequence[str]) -> Optional[str]:
     """Return the best matching requested target for a detected label, or None."""
     if not targets:
@@ -144,19 +159,39 @@ def match_target_label(label: str, targets: Sequence[str]) -> Optional[str]:
             return target
 
     label_tokens = set(norm_label.split())
+    label_attrs = label_tokens & ATTRIBUTE_MODIFIERS
+    label_nouns = label_tokens - ATTRIBUTE_MODIFIERS
+
     best_target: Optional[str] = None
     best_overlap = 0
     for target in targets:
         norm_target = normalize_label(target)
         if not norm_target:
             continue
-        if norm_target in norm_label or norm_label in norm_target:
-            overlap = len(set(norm_target.split()) & label_tokens) + 1
+        target_tokens = set(norm_target.split())
+        target_attrs = target_tokens & ATTRIBUTE_MODIFIERS
+        target_nouns = target_tokens - ATTRIBUTE_MODIFIERS
+
+        # Never match purely on shared adjectives (e.g. "red car" vs "red apple"),
+        # and reject explicitly conflicting attributes (e.g. "blue mug" vs "red mug").
+        if target_attrs and label_attrs and target_attrs.isdisjoint(label_attrs):
+            continue
+        if target_nouns and label_nouns and target_nouns.isdisjoint(label_nouns):
+            continue
+
+        has_boundary_phrase = bool(
+            re.search(rf"(?:^|\s){re.escape(norm_target)}(?:\s|$)", norm_label)
+            or re.search(rf"(?:^|\s){re.escape(norm_label)}(?:\s|$)", norm_target)
+        )
+        if has_boundary_phrase:
+            overlap = len(target_tokens & label_tokens) + 1
             if overlap > best_overlap:
                 best_overlap = overlap
                 best_target = target
             continue
-        target_tokens = set(norm_target.split())
+        noun_overlap = len(label_nouns & target_nouns) if (label_nouns and target_nouns) else len(label_tokens & target_tokens)
+        if noun_overlap <= 0:
+            continue
         overlap = len(label_tokens & target_tokens)
         if overlap > best_overlap:
             best_overlap = overlap

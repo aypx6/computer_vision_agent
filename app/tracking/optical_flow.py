@@ -199,8 +199,20 @@ class OpticalFlowBoxTracker:
                 continue
 
             deltas = valid_new - valid_old
-            dx = float(np.median(deltas[:, 0]))
-            dy = float(np.median(deltas[:, 1]))
+            med_dx = float(np.median(deltas[:, 0]))
+            med_dy = float(np.median(deltas[:, 1]))
+            if len(deltas) >= 5:
+                dev = np.hypot(deltas[:, 0] - med_dx, deltas[:, 1] - med_dy)
+                mad = float(np.median(dev))
+                inlier_mask = dev <= max(2.5, 2.5 * mad)
+                if int(np.count_nonzero(inlier_mask)) >= 3:
+                    valid_old = valid_old[inlier_mask]
+                    valid_new = valid_new[inlier_mask]
+                    deltas = deltas[inlier_mask]
+                    med_dx = float(np.median(deltas[:, 0]))
+                    med_dy = float(np.median(deltas[:, 1]))
+
+            dx, dy = med_dx, med_dy
 
             scale = 1.0
             if len(valid_new) >= 4:

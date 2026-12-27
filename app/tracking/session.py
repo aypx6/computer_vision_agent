@@ -14,7 +14,7 @@ import numpy as np
 
 from app.config.settings import settings
 from app.services.detection_merger import box_iou, normalize_label
-from app.services.targeting import annotate_spatial_and_targets, match_target_label, summarize_scene
+from app.services.targeting import annotate_spatial_and_targets, summarize_scene
 from app.tracking.optical_flow import OpticalFlowBoxTracker, associate_boxes_hungarian
 
 logger = logging.getLogger("vision_agent.live_tracker")
@@ -261,12 +261,11 @@ class LiveStreamSession:
             norm_lbl = normalize_label(det.get("label", ""))
             conf = det.get("confidence")
             is_high_conf = conf is not None and float(conf) >= min_conf
-            is_target = bool(targets and match_target_label(str(det.get("label", "")), targets))
             already_tracked = any(
                 normalize_label(ab["label"]) == norm_lbl and box_iou(det, ab) >= 0.35
                 for ab in active_boxes
             )
-            if is_high_conf or is_target or already_tracked:
+            if is_high_conf or already_tracked:
                 item = dict(det)
                 item["track_hits"] = max(min_hits, int(item.get("track_hits", min_hits)))
                 confirmed.append(item)
@@ -321,7 +320,8 @@ class LiveStreamSession:
                 i for i, d in enumerate(tracked)
                 if d.get("confidence") is None or float(d["confidence"]) >= high_thresh or d.get("is_target_match")
             ]
-            low_indices = [i for i in range(len(tracked)) if i not in set(high_indices)]
+            high_set = set(high_indices)
+            low_indices = [i for i in range(len(tracked)) if i not in high_set]
 
             matched_pairs: list[tuple[int, int]] = []
             used_prev: set[int] = set()
@@ -352,8 +352,12 @@ class LiveStreamSession:
                 if iou >= 0.55:
                     pb = prev_item["bounding_box"]
                     nb = item["bounding_box"]
+                    conf = item.get("confidence")
+                    is_strong = bool(item.get("is_target_match")) or (conf is not None and float(conf) >= 0.70)
+                    w_new = 0.80 if is_strong else 0.70
+                    w_prev = 1.0 - w_new
                     blended = {
-                        k: round(0.70 * float(nb[k]) + 0.30 * float(pb[k]), 2)
+                        k: round(w_new * float(nb[k]) + w_prev * float(pb[k]), 2)
                         for k in ("x1", "y1", "x2", "y2")
                     }
                     item["bounding_box"] = blended

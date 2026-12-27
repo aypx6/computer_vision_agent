@@ -49,14 +49,23 @@ Weights are downloaded lazily **per engine on first use** (e.g., `balanced` on C
 
 ---
 
-## Quick Start (Local)
+## Quick Start (One Command)
 
 Python **3.10–3.12** and Node.js **18+** recommended.
 
-### 1. Backend Setup
 ```bash
 git clone https://github.com/aypx6/computer_vision_agent.git
 cd computer_vision_agent
+./start.sh
+```
+
+`start.sh` automatically sets up `.venv`, installs CPU or CUDA PyTorch, builds the web UI if needed, starts the server, and opens `http://127.0.0.1:8000/`.
+
+<details>
+<summary>Manual Setup (Step-by-Step)</summary>
+
+### 1. Backend Setup
+```bash
 python3.12 -m venv .venv
 source .venv/bin/activate
 pip install --upgrade pip
@@ -79,9 +88,11 @@ cd ..
 uvicorn app.main:app --host 127.0.0.1 --port 8000
 ```
 
-Open `http://127.0.0.1:8000/` in your browser. Uploading or dropping a photo in **Image Studio** analyzes it automatically; click **Analyze Image** to re-run after changing prompt, profile, or tiling.
-
 *(For frontend hot-reload during UI development, run `cd frontend && npm run dev` alongside Uvicorn and open `http://127.0.0.1:5173/ui/`.)*
+
+</details>
+
+Open `http://127.0.0.1:8000/` in your browser. Uploading or dropping a photo in **Photo Scan** scans it automatically; click **Scan Again** to re-run after changing search words or scan quality (**Fast**, **Accurate**, **Deep Scan**).
 
 ---
 
@@ -126,7 +137,8 @@ computer_vision_agent/
 │   ├── services/                    # targeting, detection_merger, confidence_calibration, visualizer, guardrails, image_preprocessor, device
 │   └── tracking/                    # Modular live tracking (kalman, optical_flow, session)
 ├── frontend/                        # React + Vite + Tailwind unified studio UI
-├── tests/                           # Pytest suite (60 tests)
+├── tests/                           # Pytest suite (63 tests)
+├── start.sh                         # One-command setup & launcher
 ├── .env.example                     # Configuration template
 ├── Dockerfile.cpu / Dockerfile.gpu  # Multi-stage Node + Python containers
 ├── docker-compose.yml               # CPU / GPU Compose services

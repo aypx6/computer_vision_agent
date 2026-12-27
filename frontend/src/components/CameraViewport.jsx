@@ -1,5 +1,5 @@
 import React, { useCallback, useEffect, useRef, useState } from "react";
-import { Play, Square, SwitchCamera, Activity } from "lucide-react";
+import { Play, Square, SwitchCamera, Activity, Camera, Loader2 } from "lucide-react";
 import { buildWsUrl } from "../lib/api.js";
 import {
   drawDetectionsOverlay,
@@ -9,7 +9,23 @@ import {
 } from "../lib/overlay.js";
 import { DetectedChipsBar, OverlayModeToggle } from "./DetectedChipsBar.jsx";
 
-const SEND_INTERVAL_MS = 90;
+const TARGET_FRAME_PERIOD_MS = 75;
+const UI_SYNC_INTERVAL_MS = 240;
+const LIVE_JPEG_QUALITY = 0.64;
+
+function translateCameraError(err) {
+  const name = err?.name || "";
+  if (name === "NotAllowedError" || name === "PermissionDeniedError") {
+    return "Camera permission was blocked. Allow camera access in your browser address bar and try again.";
+  }
+  if (name === "NotFoundError" || name === "DevicesNotFoundError") {
+    return "No camera was found on this device. You can still use Photo Scan to check images.";
+  }
+  if (name === "NotReadableError" || name === "TrackStartError") {
+    return "Your camera is currently being used by another app. Close the other app and try again.";
+  }
+  return err?.message || "Could not start the camera.";
+}
 
 export default function CameraViewport({
   profile,
@@ -28,12 +44,17 @@ export default function CameraViewport({
   const socketRef = useRef(null);
   const timerRef = useRef(null);
   const rafRef = useRef(null);
+  const lastRafAtRef = useRef(0);
   const busyRef = useRef(false);
   const lastSentRef = useRef(0);
   const frameTimesRef = useRef([]);
   const aiTimesRef = useRef([]);
   const lastDataRef = useRef(null);
   const displayedDetsRef = useRef([]);
+  const trailsRef = useRef(new Map());
+  const liveHudRef = useRef({ fps: 0, latencyMs: null, trackingMode: "" });
+  const lastUiSyncRef = useRef(0);
+  const lastUiSigRef = useRef("");
   const isFrontCameraRef = useRef(false);
   const captureSizeRef = useRef(480);
 
@@ -44,6 +65,8 @@ export default function CameraViewport({
   const [overlayMode, setOverlayMode] = useState("full");
   const [hoveredIndex, setHoveredIndex] = useState(-1);
   const [liveDetections, setLiveDetections] = useState([]);
+  const [firstFramePending, setFirstFramePending] = useState(false);
+  const [slowWarmupHint, setSlowWarmupHint] = useState(false);
   captureSizeRef.current = captureSize;
 
   const [hud, setHud] = useState({
@@ -90,7 +113,7 @@ export default function CameraViewport({
     const cssH = rect.height || video.videoHeight || 0;
     if (!cssW || !cssH) return;
 
-    const { width, height, dpr } = syncHiDpiCanvas(overlay, cssW, cssH);
+    const { width, height, dpr } = syncHiDpiCanvas(overlay, cssW, cssH, 1.5);
     const ctx = overlay.getContext("2d");
     const targetData = lastDataRef.current;
     if (!targetData) {
@@ -108,6 +131,9 @@ export default function CameraViewport({
     const opts = optionsRef.current;
     drawDetectionsOverlay(ctx, width, height, frameData, {
       dpr,
+      liveMode: true,
+      trails: trailsRef.current,
+      liveHud: liveHudRef.current,
       mirrorX: isFrontCameraRef.current,
       selectedLabels: opts.selectedLabels,
       showAll: opts.showAll,
@@ -118,8 +144,11 @@ export default function CameraViewport({
 
   const scheduleAnimation = useCallback(() => {
     if (rafRef.current) return;
-    const step = () => {
+    lastRafAtRef.current = performance.now();
+    const step = (now) => {
       rafRef.current = null;
+      const dtMs = Math.max(4, now - (lastRafAtRef.current || now));
+      lastRafAtRef.current = now;
       const target = lastDataRef.current;
       if (!target) {
         displayedDetsRef.current = [];
@@ -129,7 +158,8 @@ export default function CameraViewport({
       const { detections, settled } = interpolateDetections(
         displayedDetsRef.current,
         target.detections || [],
-        0.38
+        0.38,
+        dtMs
       );
       displayedDetsRef.current = detections;
       renderCanvas(detections);
@@ -156,7 +186,7 @@ export default function CameraViewport({
 
   const stopCamera = useCallback(() => {
     if (timerRef.current) {
-      window.clearInterval(timerRef.current);
+      window.clearTimeout(timerRef.current);
       timerRef.current = null;
     }
     if (rafRef.current) {
@@ -182,10 +212,16 @@ export default function CameraViewport({
     busyRef.current = false;
     lastDataRef.current = null;
     displayedDetsRef.current = [];
+    trailsRef.current.clear();
+    liveHudRef.current = { fps: 0, latencyMs: null, trackingMode: "" };
+    lastUiSyncRef.current = 0;
+    lastUiSigRef.current = "";
     frameTimesRef.current = [];
     aiTimesRef.current = [];
     isFrontCameraRef.current = false;
     setRunning(false);
+    setFirstFramePending(false);
+    setSlowWarmupHint(false);
     setIsFrontCamera(false);
     setHoveredIndex(-1);
     setLiveDetections([]);
@@ -234,12 +270,27 @@ export default function CameraViewport({
     [detectFrontCamera, syncCaptureCanvas]
   );
 
+  const sendFrameRef = useRef(null);
+
+  const scheduleNextSend = useCallback((delayMs) => {
+    if (timerRef.current) {
+      window.clearTimeout(timerRef.current);
+    }
+    timerRef.current = window.setTimeout(() => {
+      timerRef.current = null;
+      sendFrameRef.current?.();
+    }, Math.max(12, delayMs));
+  }, []);
+
   const sendFrame = useCallback(() => {
     const ws = socketRef.current;
     const video = videoRef.current;
     const capture = captureRef.current;
-    if (!ws || ws.readyState !== WebSocket.OPEN || busyRef.current || !video || !capture) return;
-    if (!video.videoWidth || !video.videoHeight) return;
+    if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    if (busyRef.current || !video || !capture || !video.videoWidth || !video.videoHeight) {
+      scheduleNextSend(45);
+      return;
+    }
 
     syncCaptureCanvas();
     const ctx = capture.getContext("2d");
@@ -258,12 +309,15 @@ export default function CameraViewport({
           .then((buf) => socketRef.current.send(buf))
           .catch(() => {
             busyRef.current = false;
+            scheduleNextSend(120);
           });
       },
       "image/jpeg",
-      0.72
+      LIVE_JPEG_QUALITY
     );
-  }, [syncCaptureCanvas]);
+  }, [syncCaptureCanvas, scheduleNextSend]);
+
+  sendFrameRef.current = sendFrame;
 
   const startCamera = async () => {
     try {
@@ -280,8 +334,10 @@ export default function CameraViewport({
 
       ws.onopen = () => {
         setRunning(true);
-        setHud((h) => ({ ...h, status: query.trim() ? `Live · ${query.trim()}` : "Live · Discovery", tone: "ok" }));
-        timerRef.current = window.setInterval(sendFrame, SEND_INTERVAL_MS);
+        setFirstFramePending(true);
+        setSlowWarmupHint(false);
+        setHud((h) => ({ ...h, status: query.trim() ? `Looking for ${query.trim()}` : "Live · Scanning", tone: "ok" }));
+        scheduleNextSend(16);
       };
 
       ws.onmessage = (event) => {
@@ -295,41 +351,88 @@ export default function CameraViewport({
         if (data.type === "config") return;
 
         busyRef.current = false;
+        setFirstFramePending(false);
+        setSlowWarmupHint(false);
         if (!data.success) {
           onError?.(data.error || "WebSocket frame error");
+          scheduleNextSend(140);
           return;
         }
 
         const rtt = lastSentRef.current ? Math.round(now - lastSentRef.current) : null;
         frameTimesRef.current.push(now);
         frameTimesRef.current = frameTimesRef.current.filter((t) => now - t <= 2000);
-        if (data.tracking_mode === "ai_detection" || data.tracking_mode === "ai_reanchor") {
+        const isAiFrame =
+          data.tracking_mode === "ai_detection" || data.tracking_mode === "ai_reanchor";
+        if (isAiFrame) {
           aiTimesRef.current.push(now);
         }
         aiTimesRef.current = aiTimesRef.current.filter((t) => now - t <= 5000);
 
         const analysisFps = frameTimesRef.current.length / 2;
         const aiFps = aiTimesRef.current.length / 5;
-        const count = data.detections?.length || 0;
-        const statusText = data.targets?.length
-          ? data.found
-            ? `Found · ${data.targets.join(", ")}`
-            : `Searching · ${data.targets.join(", ")}`
-          : `Live · ${count} object${count === 1 ? "" : "s"}`;
-
-        setHud({
-          status: statusText,
-          tone: data.targets?.length ? (data.found ? "found" : "warn") : "ok",
-          analysisFps,
-          aiFps,
+        liveHudRef.current = {
+          fps: analysisFps,
           latencyMs: rtt,
           trackingMode: data.tracking_mode || "",
-        });
+        };
+
+        // Update normalized motion trails for tracked detections
+        const video = videoRef.current;
+        const srcW = Number(data.image_info?.original_width) || video?.videoWidth || 1;
+        const srcH = Number(data.image_info?.original_height) || video?.videoHeight || 1;
+        const activeTrackIds = new Set();
+        for (const det of data.detections || []) {
+          const tid = det.tracking_id;
+          const b = det.bounding_box;
+          if (tid == null || !b) continue;
+          activeTrackIds.add(tid);
+          const nx = Math.max(0, Math.min(1, ((b.x1 + b.x2) * 0.5) / srcW));
+          const ny = Math.max(0, Math.min(1, ((b.y1 + b.y2) * 0.5) / srcH));
+          const arr = trailsRef.current.get(tid) || [];
+          const prev = arr[arr.length - 1];
+          if (!prev || Math.hypot(nx - prev.nx, ny - prev.ny) >= 0.004) {
+            arr.push({ nx, ny });
+            if (arr.length > 9) arr.shift();
+            trailsRef.current.set(tid, arr);
+          }
+        }
+        for (const tid of trailsRef.current.keys()) {
+          if (!activeTrackIds.has(tid)) trailsRef.current.delete(tid);
+        }
 
         lastDataRef.current = data;
-        setLiveDetections(data.detections || []);
         scheduleAnimation();
-        onFrameResult?.(data, { analysisFps, aiFps, latencyMs: rtt });
+        scheduleNextSend(Math.max(16, TARGET_FRAME_PERIOD_MS - (rtt || 0)));
+
+        // Throttle React DOM/Inspector re-renders unless count, target state, or AI lock changed.
+        const count = data.detections?.length || 0;
+        const sig = `${count}:${Boolean(data.found)}:${data.targets?.join(",") || ""}`;
+        const shouldSyncUi =
+          isAiFrame ||
+          sig !== lastUiSigRef.current ||
+          now - lastUiSyncRef.current >= UI_SYNC_INTERVAL_MS;
+
+        if (shouldSyncUi) {
+          lastUiSyncRef.current = now;
+          lastUiSigRef.current = sig;
+          const statusText = data.targets?.length
+            ? data.found
+              ? `Found · ${data.targets.join(", ")}`
+              : `Searching · ${data.targets.join(", ")}`
+            : `Live · ${count} object${count === 1 ? "" : "s"}`;
+
+          setHud({
+            status: statusText,
+            tone: data.targets?.length ? (data.found ? "found" : "warn") : "ok",
+            analysisFps,
+            aiFps,
+            latencyMs: rtt,
+            trackingMode: data.tracking_mode || "",
+          });
+          setLiveDetections(data.detections || []);
+          onFrameResult?.(data, { analysisFps, aiFps, latencyMs: rtt });
+        }
       };
 
       ws.onerror = () => {
@@ -339,15 +442,49 @@ export default function CameraViewport({
         if (socketRef.current === ws) stopCamera();
       };
     } catch (err) {
-      onError?.(err.message);
+      onError?.(translateCameraError(err));
       stopCamera();
     }
+  };
+
+  useEffect(() => {
+    if (!firstFramePending) return undefined;
+    const id = window.setTimeout(() => setSlowWarmupHint(true), 2500);
+    return () => window.clearTimeout(id);
+  }, [firstFramePending]);
+
+  const handleSaveSnapshot = () => {
+    const video = videoRef.current;
+    const overlay = overlayRef.current;
+    if (!video || !video.videoWidth || !video.videoHeight) return;
+    const out = document.createElement("canvas");
+    out.width = video.videoWidth;
+    out.height = video.videoHeight;
+    const ctx = out.getContext("2d");
+    if (isFrontCameraRef.current) {
+      ctx.save();
+      ctx.translate(out.width, 0);
+      ctx.scale(-1, 1);
+      ctx.drawImage(video, 0, 0, out.width, out.height);
+      ctx.restore();
+    } else {
+      ctx.drawImage(video, 0, 0, out.width, out.height);
+    }
+    if (overlay && overlay.width && overlay.height) {
+      ctx.drawImage(overlay, 0, 0, out.width, out.height);
+    }
+    const a = document.createElement("a");
+    a.href = out.toDataURL("image/jpeg", 0.92);
+    a.download = `snapshot_${new Date().toISOString().replace(/[:.]/g, "-")}.jpg`;
+    a.click();
   };
 
   // Push live prompt/profile updates when applySignal increments or profile changes
   useEffect(() => {
     const ws = socketRef.current;
     if (!ws || ws.readyState !== WebSocket.OPEN) return;
+    trailsRef.current.clear();
+    displayedDetsRef.current = [];
     ws.send(
       JSON.stringify({
         query: query.trim() || null,
@@ -360,8 +497,10 @@ export default function CameraViewport({
   const handleFacingChange = async (nextFacing) => {
     setFacingMode(nextFacing);
     if (running) {
+      trailsRef.current.clear();
+      displayedDetsRef.current = [];
       await openMediaStream(nextFacing);
-      renderCanvas(displayedDetsRef.current.length ? displayedDetsRef.current : null);
+      renderCanvas(null);
     }
   };
 
@@ -401,16 +540,25 @@ export default function CameraViewport({
           {running && (
             <span className="flex items-center gap-1.5 rounded-full border border-slate-800 bg-[#07090f] px-3 py-1 font-mono text-[11px] text-slate-300">
               <Activity className="h-3 w-3 text-teal-400" />
-              {hud.analysisFps.toFixed(1)} FPS
-              {hud.aiFps > 0 && ` · AI ${hud.aiFps.toFixed(1)}`}
-              {hud.latencyMs != null && ` · ${hud.latencyMs}ms`}
-              {hud.trackingMode && ` · ${hud.trackingMode}`}
+              {hud.analysisFps.toFixed(0)} FPS
             </span>
           )}
         </div>
 
         <div className="flex flex-wrap items-center gap-2">
           <OverlayModeToggle mode={overlayMode} onChange={setOverlayMode} />
+
+          {running && (
+            <button
+              type="button"
+              onClick={handleSaveSnapshot}
+              className="flex items-center gap-1.5 rounded-xl border border-slate-700/80 bg-[#07090f] px-3 py-1.5 text-xs font-medium text-slate-200 hover:border-slate-600"
+              title="Save a photo with detected boxes"
+            >
+              <Camera className="h-3.5 w-3.5 text-amber-400" />
+              <span className="hidden sm:inline">Snapshot</span>
+            </button>
+          )}
 
           <button
             type="button"
@@ -425,17 +573,17 @@ export default function CameraViewport({
           <select
             value={captureSize}
             onChange={(e) => setCaptureSize(Number(e.target.value))}
-            aria-label="Stream frame size"
+            aria-label="Stream quality"
             className="rounded-xl border border-slate-700/80 bg-[#07090f] px-2.5 py-1.5 text-xs font-medium text-slate-200 focus:outline-none"
           >
             <option value={384} className="bg-[#0d121d]">
-              384px
+              Fast (384p)
             </option>
             <option value={480} className="bg-[#0d121d]">
-              480px
+              Standard (480p)
             </option>
             <option value={640} className="bg-[#0d121d]">
-              640px
+              Sharp (640p)
             </option>
           </select>
 
@@ -498,6 +646,12 @@ export default function CameraViewport({
             style={{ cursor: hoveredIndex >= 0 ? "pointer" : "default" }}
             className="absolute inset-0 h-full w-full"
           />
+          {slowWarmupHint && (
+            <div className="pointer-events-none absolute left-3 top-3 flex items-center gap-2 rounded-full border border-amber-400/40 bg-[#07090f]/90 px-3 py-1.5 text-xs font-medium text-amber-300 shadow-lg backdrop-blur">
+              <Loader2 className="h-3.5 w-3.5 animate-spin" />
+              Preparing AI models for first scan (takes 1–2 min once)...
+            </div>
+          )}
         </div>
 
         {!running && (
@@ -506,11 +660,10 @@ export default function CameraViewport({
               <Play className="h-7 w-7" />
             </div>
             <p className="text-sm font-medium text-slate-200">
-              Start live camera for real-time background object detection
+              Point your camera at anything to detect and follow objects live
             </p>
             <p className="max-w-md text-xs text-slate-400">
-              Runs transformer discovery in a background worker while Lucas-Kanade optical flow and
-              Kalman smoothing track every frame smoothly at 60 FPS.
+              Leave the search bar empty to scan everything in view, or type an item to highlight it.
             </p>
           </div>
         )}

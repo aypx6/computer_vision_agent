@@ -90,20 +90,34 @@ def chunk_prompts(labels: Sequence[str], max_chars: int = 850) -> list[list[str]
     return chunks
 
 
-def _fuse_cluster_box(cluster: list[dict]) -> dict:
-    """Average box coordinates across detections in a WBF cluster weighted by confidence."""
+def _vote_key(item: dict) -> str:
+    src = str(item.get("source") or "unknown").strip().lower()
+    tta = str(item.get("tta_view") or "").strip().lower()
+    return f"{src}:{tta}" if tta else src
+
+
+def _fuse_cluster(cluster: list[dict]) -> tuple[dict, float | None, int]:
+    """Fuse box coordinates via weighted average and compute cross-view consensus."""
     weighted_items = [
         (d, float(d["confidence"]))
         for d in cluster
         if isinstance(d.get("confidence"), (int, float)) and float(d["confidence"]) > 0.0
     ]
+    votes = len({_vote_key(d) for d in cluster})
     if not weighted_items:
-        return dict(cluster[0]["bounding_box"])
+        return dict(cluster[0]["bounding_box"]), cluster[0].get("confidence"), votes
     w_sum = sum(w for _, w in weighted_items)
-    return {
+    fused_box = {
         coord: round(sum(float(d["bounding_box"][coord]) * w for d, w in weighted_items) / w_sum, 3)
         for coord in ("x1", "y1", "x2", "y2")
     }
+    base_conf = max(w for _, w in weighted_items)
+    if votes > 1:
+        # Mild bounded boost only when distinct models or TTA views corroborate the box.
+        fused_conf = round(min(0.99, base_conf + 0.04 * (votes - 1)), 4)
+    else:
+        fused_conf = base_conf
+    return fused_box, fused_conf, votes
 
 
 def deduplicate(
@@ -129,7 +143,12 @@ def deduplicate(
             iou = box_iou(item, old)
             if item["label"] == old["label"] and iou >= iou_threshold:
                 clusters[idx].append(item)
-                old["bounding_box"] = _fuse_cluster_box(clusters[idx])
+                fused_box, fused_conf, votes = _fuse_cluster(clusters[idx])
+                old["bounding_box"] = fused_box
+                if fused_conf is not None:
+                    old["confidence"] = fused_conf
+                if votes > 1:
+                    old["consensus_count"] = votes
                 duplicate = True
                 break
             if iou >= cross_label_iou_threshold and _labels_related(item["label"], old["label"]):

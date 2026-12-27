@@ -25,10 +25,10 @@ export function getDetectionColor(label, isHighlighted = false) {
   return CLASS_PALETTE[hash % CLASS_PALETTE.length];
 }
 
-export function syncHiDpiCanvas(canvas, cssWidth, cssHeight) {
+export function syncHiDpiCanvas(canvas, cssWidth, cssHeight, maxDpr = 2) {
   const w = Math.max(1, Math.round(cssWidth || 0));
   const h = Math.max(1, Math.round(cssHeight || 0));
-  const dpr = Math.min(window.devicePixelRatio || 1, 2);
+  const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
   const backingW = Math.round(w * dpr);
   const backingH = Math.round(h * dpr);
   if (canvas.width !== backingW || canvas.height !== backingH) {
@@ -229,7 +229,7 @@ export function hitTestDetection(cssX, cssY, cssWidth, cssHeight, data, options 
   return hits.length ? hits[0].idx : -1;
 }
 
-export function interpolateDetections(currentDets, targetDets, alpha = 0.36) {
+export function interpolateDetections(currentDets, targetDets, alpha = 0.36, dtMs = null) {
   if (!Array.isArray(targetDets) || !targetDets.length) {
     return { detections: [], settled: true };
   }
@@ -239,6 +239,8 @@ export function interpolateDetections(currentDets, targetDets, alpha = 0.36) {
       settled: true,
     };
   }
+  const effAlpha =
+    dtMs != null ? 1 - Math.exp(-Math.max(4, Math.min(80, dtMs)) / 40) : alpha;
 
   const usedPrev = new Set();
   const byTrack = new Map();
@@ -287,7 +289,7 @@ export function interpolateDetections(currentDets, targetDets, alpha = 0.36) {
     for (const k of ["x1", "y1", "x2", "y2"]) {
       const diff = Number(tb[k]) - Number(pb[k]);
       maxDelta = Math.max(maxDelta, Math.abs(diff));
-      blended[k] = Math.abs(diff) < 0.35 ? Number(tb[k]) : Number(pb[k]) + diff * alpha;
+      blended[k] = Math.abs(diff) < 0.35 ? Number(tb[k]) : Number(pb[k]) + diff * effAlpha;
     }
     return { ...t, bounding_box: blended };
   });
@@ -310,6 +312,7 @@ export function drawDetectionsOverlay(ctx, width, height, data, options = {}) {
   }
 
   const mirrorX = Boolean(options.mirrorX);
+  const liveMode = Boolean(options.liveMode);
   const selectedIndices = options.selectedIndices instanceof Set ? options.selectedIndices : new Set();
   const selectedLabels = options.selectedLabels instanceof Set ? options.selectedLabels : new Set();
   const hoveredIndex = typeof options.hoveredIndex === "number" ? options.hoveredIndex : -1;
@@ -329,18 +332,21 @@ export function drawDetectionsOverlay(ctx, width, height, data, options = {}) {
     items = allScaled.filter(({ d }) => Boolean(d.is_target_match));
   }
 
-  // Spotlight dimming around focused, hovered, or matched target objects
+  // Spotlight dimming: in live video, only dim on explicit selection/hover so the live feed stays bright.
   const spotlightItems = items.filter(({ d, idx }) => {
     const normLabel = String(d.label || "").trim().toLowerCase();
     return (
       idx === hoveredIndex ||
       selectedIndices.has(idx) ||
       selectedLabels.has(normLabel) ||
-      (hasPromptTargets && Boolean(d.is_target_match))
+      (!liveMode && hasPromptTargets && Boolean(d.is_target_match))
     );
   });
 
-  if (spotlightItems.length > 0 && (hasExplicitSelection || hasPromptTargets || hoveredIndex >= 0)) {
+  if (
+    spotlightItems.length > 0 &&
+    (hasExplicitSelection || hoveredIndex >= 0 || (!liveMode && hasPromptTargets))
+  ) {
     ctx.save();
     ctx.beginPath();
     ctx.rect(0, 0, width, height);
@@ -401,6 +407,34 @@ export function drawDetectionsOverlay(ctx, width, height, data, options = {}) {
     const isPromptMatch = Boolean(d.is_target_match);
     const isTarget = isPromptMatch || isSelected || isHovered;
     const palette = getDetectionColor(d.label, isTarget);
+
+    // Draw smooth motion breadcrumb trail in live mode for moving tracked objects
+    const trailsMap = options.trails instanceof Map ? options.trails : null;
+    if (liveMode && trailsMap && d.tracking_id != null && trailsMap.has(d.tracking_id)) {
+      const rawPts = trailsMap.get(d.tracking_id);
+      if (rawPts && rawPts.length >= 2) {
+        const pts = rawPts.map((pt) => ({
+          x: (mirrorX ? 1 - pt.nx : pt.nx) * width,
+          y: pt.ny * height,
+        }));
+        const span = Math.hypot(pts[pts.length - 1].x - pts[0].x, pts[pts.length - 1].y - pts[0].y);
+        if (span >= 6) {
+          ctx.save();
+          ctx.lineCap = "round";
+          for (let i = 1; i < pts.length; i++) {
+            const t = i / pts.length;
+            ctx.strokeStyle = palette.hex;
+            ctx.globalAlpha = 0.12 + 0.55 * t;
+            ctx.lineWidth = 1.2 + 1.6 * t;
+            ctx.beginPath();
+            ctx.moveTo(pts[i - 1].x, pts[i - 1].y);
+            ctx.lineTo(pts[i].x, pts[i].y);
+            ctx.stroke();
+          }
+          ctx.restore();
+        }
+      }
+    }
 
     ctx.save();
     const radius = Math.min(10, boxW * 0.12, boxH * 0.12);
@@ -499,6 +533,35 @@ export function drawDetectionsOverlay(ctx, width, height, data, options = {}) {
       );
     }
 
+    ctx.restore();
+  }
+
+  // Compact live HUD pill directly inside the lower-left video frame corner
+  if (liveMode && options.liveHud) {
+    const { fps, trackingMode } = options.liveHud;
+    const isAi = trackingMode === "ai_detection" || trackingMode === "ai_reanchor";
+    const modeLabel = isAi ? "AI Scan" : "Live Tracking";
+    const text = fps > 0 ? `${modeLabel} · ${fps.toFixed(0)} FPS` : modeLabel;
+    ctx.save();
+    ctx.font = "600 10.5px ui-monospace, SFMono-Regular, Menlo, monospace";
+    const tw = ctx.measureText(text).width;
+    const pillW = tw + 24;
+    const pillH = 21;
+    const px = 10;
+    const py = Math.max(10, height - pillH - 10);
+    drawRoundedRectPath(ctx, px, py, pillW, pillH, 999);
+    ctx.fillStyle = "rgba(7, 9, 15, 0.72)";
+    ctx.fill();
+    ctx.strokeStyle = isAi ? "rgba(245, 158, 11, 0.55)" : "rgba(45, 212, 191, 0.40)";
+    ctx.lineWidth = 1;
+    ctx.stroke();
+    ctx.fillStyle = isAi ? "#fbbf24" : "#2dd4bf";
+    ctx.beginPath();
+    ctx.arc(px + 10, py + pillH / 2, 3, 0, Math.PI * 2);
+    ctx.fill();
+    ctx.fillStyle = "#e2e8f0";
+    ctx.textBaseline = "middle";
+    ctx.fillText(text, px + 17, py + pillH / 2 + 0.5);
     ctx.restore();
   }
 

@@ -1,5 +1,5 @@
 import React, { useState } from "react";
-import { Camera, Image as ImageIcon, Cpu, Zap, Server, RefreshCw } from "lucide-react";
+import { Camera, Image as ImageIcon, Settings, Zap, RefreshCw } from "lucide-react";
 import { getApiBase, setApiBase, warmupBackendModels } from "../lib/api.js";
 
 export default function TopBar({ mode, onModeChange, status, onRefreshStatus }) {
@@ -10,12 +10,6 @@ export default function TopBar({ mode, onModeChange, status, onRefreshStatus }) 
 
   const models = status?.models;
   const online = Boolean(status?.online);
-  const gpuAvail = Boolean(models?.gpu_available);
-  const computeLabel = !online
-    ? "Offline"
-    : gpuAvail
-      ? `GPU · ${models?.gpu_name || "CUDA"}`
-      : "CPU · Online";
 
   const handleSaveApi = (e) => {
     e.preventDefault();
@@ -30,7 +24,7 @@ export default function TopBar({ mode, onModeChange, status, onRefreshStatus }) 
     setWarmMsg("");
     try {
       const res = await warmupBackendModels();
-      setWarmMsg(`Loaded on ${res.device} (${res.dtype})`);
+      setWarmMsg(`Models ready (${res.device === "cuda" ? "GPU" : "CPU"})`);
       onRefreshStatus();
     } catch (err) {
       setWarmMsg(err.message);
@@ -47,16 +41,11 @@ export default function TopBar({ mode, onModeChange, status, onRefreshStatus }) 
             CVA
           </div>
           <div>
-            <div className="flex items-center gap-2">
-              <h1 className="text-sm font-semibold tracking-tight text-slate-100">
-                Computer Vision Agent
-              </h1>
-              <span className="rounded-full border border-slate-700/80 bg-slate-900 px-2 py-0.5 font-mono text-[10px] text-slate-400">
-                v2.0
-              </span>
-            </div>
+            <h1 className="text-sm font-semibold tracking-tight text-slate-100">
+              Object Finder
+            </h1>
             <p className="text-xs text-slate-400">
-              Open-Vocabulary Detection &amp; Optical-Flow Studio
+              Find and track objects in live camera or photos
             </p>
           </div>
         </div>
@@ -85,20 +74,12 @@ export default function TopBar({ mode, onModeChange, status, onRefreshStatus }) 
             }`}
           >
             <ImageIcon className="h-3.5 w-3.5" />
-            Image Studio
+            Photo Scan
           </button>
         </div>
 
-        {/* Hardware & Engine Status */}
+        {/* Simple Connection Pill & Advanced Settings Popover */}
         <div className="relative flex items-center gap-2">
-          {online && models && (
-            <div className="hidden items-center gap-1.5 md:flex">
-              <EngineBadge label="Florence-2" active={models.florence_enabled} />
-              <EngineBadge label="Grounding DINO" active={models.grounding_dino_enabled} />
-              <EngineBadge label="RT-DETR" active={models.rt_detr_enabled} />
-            </div>
-          )}
-
           <button
             type="button"
             onClick={() => setPopoverOpen((v) => !v)}
@@ -107,23 +88,23 @@ export default function TopBar({ mode, onModeChange, status, onRefreshStatus }) 
                 ? "border-teal-500/30 bg-teal-500/10 text-teal-300 hover:bg-teal-500/20"
                 : "border-rose-500/30 bg-rose-500/10 text-rose-300 hover:bg-rose-500/20"
             }`}
+            title="Connection & model settings"
           >
             <span
               className={`h-2 w-2 rounded-full ${
-                online ? "bg-teal-400 animate-pulse" : "bg-rose-400"
+                online ? "bg-teal-400" : "bg-rose-400"
               }`}
             />
-            <Cpu className="h-3.5 w-3.5 opacity-80" />
-            <span>{computeLabel}</span>
+            <span>{online ? "Ready" : "Offline"}</span>
+            <Settings className="h-3.5 w-3.5 opacity-80" />
           </button>
 
           {popoverOpen && (
             <div className="absolute right-0 top-12 z-40 w-80 rounded-2xl border border-slate-800 bg-[#0d121d] p-4 shadow-2xl">
               <form onSubmit={handleSaveApi} className="space-y-3">
                 <div className="flex items-center justify-between">
-                  <span className="flex items-center gap-1.5 text-xs font-semibold text-slate-200">
-                    <Server className="h-3.5 w-3.5 text-teal-400" />
-                    Backend Connection
+                  <span className="text-xs font-semibold text-slate-200">
+                    Settings
                   </span>
                   <button
                     type="button"
@@ -137,7 +118,7 @@ export default function TopBar({ mode, onModeChange, status, onRefreshStatus }) 
 
                 <div>
                   <label className="mb-1 block text-[11px] text-slate-400">
-                    API Base URL (blank = same origin)
+                    Server URL (leave blank if running locally)
                   </label>
                   <input
                     type="url"
@@ -153,7 +134,7 @@ export default function TopBar({ mode, onModeChange, status, onRefreshStatus }) 
                     type="submit"
                     className="flex-1 rounded-lg bg-amber-400 px-3 py-1.5 text-xs font-semibold text-slate-950 hover:bg-amber-300"
                   >
-                    Save &amp; Reconnect
+                    Save
                   </button>
                   <button
                     type="button"
@@ -162,7 +143,7 @@ export default function TopBar({ mode, onModeChange, status, onRefreshStatus }) 
                     className="flex items-center gap-1 rounded-lg border border-slate-700 bg-slate-800/80 px-3 py-1.5 text-xs font-medium text-slate-200 hover:bg-slate-700 disabled:opacity-50"
                   >
                     <Zap className="h-3 w-3 text-amber-400" />
-                    {warming ? "Warming..." : "Warmup"}
+                    {warming ? "Loading..." : "Preload Models"}
                   </button>
                 </div>
 
@@ -173,17 +154,17 @@ export default function TopBar({ mode, onModeChange, status, onRefreshStatus }) 
                 )}
 
                 {models && (
-                  <div className="border-t border-slate-800 pt-2.5 text-[11px] text-slate-400">
+                  <div className="space-y-1 border-t border-slate-800 pt-2.5 text-[11px] text-slate-400">
                     <div className="flex justify-between">
-                      <span>Weights loaded</span>
+                      <span>Hardware</span>
                       <span className="font-mono text-slate-200">
-                        {models.models_loaded ? "Yes" : "Lazy (on 1st run)"}
+                        {models.gpu_available ? models.gpu_name || "GPU" : "CPU"}
                       </span>
                     </div>
-                    <div className="mt-1 flex justify-between">
-                      <span>Inference max side</span>
+                    <div className="flex justify-between">
+                      <span>Models status</span>
                       <span className="font-mono text-slate-200">
-                        {models.inference_max_side}px
+                        {models.models_loaded ? "Loaded" : "Loads on first scan"}
                       </span>
                     </div>
                   </div>
@@ -194,19 +175,5 @@ export default function TopBar({ mode, onModeChange, status, onRefreshStatus }) 
         </div>
       </div>
     </header>
-  );
-}
-
-function EngineBadge({ label, active }) {
-  return (
-    <span
-      className={`rounded-md border px-2 py-0.5 text-[11px] font-medium ${
-        active
-          ? "border-slate-700/80 bg-slate-900 text-slate-300"
-          : "border-slate-800/50 bg-slate-950 text-slate-600"
-      }`}
-    >
-      {label}
-    </span>
   );
 }

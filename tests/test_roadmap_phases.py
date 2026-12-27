@@ -180,3 +180,146 @@ def test_speed_threshold_scaling_and_token_cache():
     )
     assert batch_used["n"] == 4
     assert res_tiled["detections"] == []
+
+
+def test_attribute_aware_targeting_and_rtdetr_routing():
+    from app.models.rtdetr_engine import RtDetrEngine
+    from app.services.targeting import match_target_label
+
+    assert match_target_label("blue mug", ["red mug"]) is None
+    assert match_target_label("red car", ["red apple"]) is None
+    assert match_target_label("red coffee mug", ["red mug"]) == "red mug"
+
+    probe = RtDetrEngine.__new__(RtDetrEngine)
+    probe._normalized_vocab = {"backpack", "bottle", "chair"}
+    assert probe.can_handle_targets(["backpack"]) is True
+    assert probe.can_handle_targets(["red backpack"]) is False
+
+
+def test_wbf_cross_view_consensus_and_prompt_token_split():
+    from PIL import Image
+    from app.services.detection_merger import deduplicate
+
+    dets = [
+        {
+            "label": "cup",
+            "confidence": 0.80,
+            "bounding_box": {"x1": 10.0, "y1": 10.0, "x2": 50.0, "y2": 60.0},
+            "source": "grounding_dino",
+        },
+        {
+            "label": "cup",
+            "confidence": 0.78,
+            "bounding_box": {"x1": 11.0, "y1": 11.0, "x2": 51.0, "y2": 61.0},
+            "source": "grounding_dino",
+            "tta_view": "hflip",
+        },
+    ]
+    merged = deduplicate(dets, iou_threshold=0.50)
+    assert len(merged) == 1
+    assert merged[0]["consensus_count"] == 2
+    assert abs(merged[0]["confidence"] - 0.84) < 1e-4
+
+    gd = GroundingDinoEngine.__new__(GroundingDinoEngine)
+    gd.device = "cpu"
+    gd.dtype = torch.float32
+    gd._prompt_token_cache = OrderedDict()
+    tok_calls = {"n": 0}
+    img_calls = {"n": 0}
+
+    def _fake_tok(prompt, **_kw):
+        tok_calls["n"] += 1
+        return {"input_ids": torch.ones((1, 3), dtype=torch.long)}
+
+    def _fake_img_proc(*_a, **_kw):
+        img_calls["n"] += 1
+        return {"pixel_values": torch.zeros((1, 3, 16, 16))}
+
+    class _FakeModel:
+        def __call__(self, **_kw):
+            return {}
+
+    gd.processor = SimpleNamespace(
+        tokenizer=_fake_tok,
+        image_processor=_fake_img_proc,
+        post_process_grounded_object_detection=lambda *_a, **_kw: [{"boxes": [], "scores": [], "text_labels": []}],
+    )
+    gd.model = _FakeModel()
+
+    pil = Image.new("RGB", (200, 150))
+    gd.detect(pil, ["cup"], 0.3, 0.3)
+    gd.detect(pil, ["cup"], 0.3, 0.3)
+    assert img_calls["n"] == 2
+    assert tok_calls["n"] == 1
+
+
+def test_absent_target_suppression_filters_and_contrastive_anchors():
+    from PIL import Image
+    from app.services.targeting import match_target_label
+
+    assert match_target_label("carpet", ["car"]) is None
+    assert match_target_label("cupboard", ["cup"]) is None
+    assert match_target_label("red coffee mug", ["mug"]) == "mug"
+
+    # GroundingDinoEngine adds contrastive distractor anchors and filters distractor-only matches
+    seen_prompts = []
+    gd = GroundingDinoEngine.__new__(GroundingDinoEngine)
+    gd.device = "cpu"
+    gd.dtype = torch.float32
+    gd._prompt_token_cache = OrderedDict()
+
+    class _FakeModel:
+        def __call__(self, **_kw):
+            return {}
+
+    class _FakeProc:
+        def __call__(self, *, images, text, size=None, return_tensors="pt"):
+            seen_prompts.append(text)
+            return {"input_ids": torch.ones((1, 4), dtype=torch.long)}
+
+        def post_process_grounded_object_detection(self, *_a, **_kw):
+            return [{
+                "boxes": [torch.tensor([10.0, 10.0, 120.0, 140.0])],
+                "scores": [torch.tensor(0.75)],
+                "text_labels": ["person"],
+            }]
+
+    gd.processor = _FakeProc()
+    gd.model = _FakeModel()
+
+    out = gd.detect(Image.new("RGB", (200, 150)), ["unicorn"], 0.3, 0.3)
+    assert seen_prompts and "person" in seen_prompts[0] and "unicorn" in seen_prompts[0]
+    assert out == []
+
+    # VisionAgent drops whole-scene background boxes, zoom-unconfirmed weak hits, and sub-0.38 targets
+    class _HallucinatingGrounding:
+        def __init__(self):
+            self.calls = 0
+
+        def detect(self, *_a, **_kw):
+            self.calls += 1
+            if self.calls == 1:
+                return [
+                    {
+                        "label": "unicorn",
+                        "confidence": 0.45,
+                        "bounding_box": {"x1": 0.0, "y1": 0.0, "x2": 198.0, "y2": 148.0},
+                        "source": "grounding_dino",
+                    },
+                    {
+                        "label": "unicorn",
+                        "confidence": 0.32,
+                        "bounding_box": {"x1": 40.0, "y1": 40.0, "x2": 80.0, "y2": 80.0},
+                        "source": "grounding_dino",
+                    },
+                ]
+            return []  # Zoom verify confirms crop is not a unicorn
+
+    agent = VisionAgent()
+    agent._initialized = True
+    agent.grounding = _HallucinatingGrounding()
+    res = agent.process_image(np.zeros((150, 200, 3), dtype=np.uint8), query="unicorn", zoom_verify=True)
+    assert res["found"] is False
+    assert res["detections"] == []
+
+

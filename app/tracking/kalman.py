@@ -77,26 +77,32 @@ class _TrackState:
 
 
 def _extract_box_points(gray: np.ndarray, bbox: dict[str, float]) -> np.ndarray:
-    """Extract corner keypoints inside bbox, falling back to an interior grid."""
+    """Extract interior corner keypoints inside bbox, falling back to an interior grid."""
     h, w = gray.shape[:2]
     x1 = max(0, min(w - 1, int(round(bbox["x1"]))))
     y1 = max(0, min(h - 1, int(round(bbox["y1"]))))
     x2 = max(x1 + 2, min(w, int(round(bbox["x2"]))))
     y2 = max(y1 + 2, min(h, int(round(bbox["y2"]))))
 
-    roi = gray[y1:y2, x1:x2]
-    if roi.size > 0 and (x2 - x1) >= 8 and (y2 - y1) >= 8:
+    box_w, box_h = x2 - x1, y2 - y1
+    inset_x = int(round(box_w * 0.10)) if box_w >= 24 else 0
+    inset_y = int(round(box_h * 0.10)) if box_h >= 24 else 0
+    rx1, ry1 = x1 + inset_x, y1 + inset_y
+    rx2, ry2 = max(rx1 + 2, x2 - inset_x), max(ry1 + 2, y2 - inset_y)
+
+    roi = gray[ry1:ry2, rx1:rx2]
+    if roi.size > 0 and (rx2 - rx1) >= 8 and (ry2 - ry1) >= 8:
         corners = cv2.goodFeaturesToTrack(
             roi,
-            maxCorners=24,
+            maxCorners=20,
             qualityLevel=0.01,
             minDistance=4,
             blockSize=5,
         )
         if corners is not None and len(corners) >= 4:
             pts = corners.astype(np.float32)
-            pts[:, 0, 0] += float(x1)
-            pts[:, 0, 1] += float(y1)
+            pts[:, 0, 0] += float(rx1)
+            pts[:, 0, 1] += float(ry1)
             return pts
 
     bw = max(2.0, float(x2 - x1))

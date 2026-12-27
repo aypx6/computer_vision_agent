@@ -9,8 +9,21 @@ import torch
 from app.config.settings import settings
 from app.services.detection_merger import chunk_prompts
 from app.services.device import maybe_compile_model, resolve_runtime_device
+from app.services.targeting import match_target_label
 
 logger = logging.getLogger("vision_agent.grounding_dino")
+
+# Contrastive scene anchors prevent single-target queries from collapsing onto random objects.
+_DISTRACTOR_ANCHORS = (
+    "person",
+    "face",
+    "hand",
+    "wall",
+    "table",
+    "chair",
+    "floor",
+    "background",
+)
 
 
 @contextmanager
@@ -103,13 +116,16 @@ class GroundingDinoEngine:
         return {"shortest_edge": min(short_side, capped_long), "longest_edge": capped_long}
 
     @staticmethod
-    def _normalize_label_chunks(candidate_labels) -> list[list[str]]:
-        deduped = list(dict.fromkeys(
+    def _normalize_labels(candidate_labels) -> list[str]:
+        return list(dict.fromkeys(
             " ".join(str(x).strip().lower().split())
             for x in candidate_labels
             if str(x).strip()
         ))
-        return chunk_prompts(deduped)
+
+    @staticmethod
+    def _normalize_label_chunks(candidate_labels) -> list[list[str]]:
+        return chunk_prompts(GroundingDinoEngine._normalize_labels(candidate_labels))
 
     @staticmethod
     def _extract_detections(result: dict) -> list[dict]:
@@ -159,12 +175,30 @@ class GroundingDinoEngine:
         if not candidate_labels:
             return []
 
-        chunks = self._normalize_label_chunks(candidate_labels)
+        requested = self._normalize_labels(candidate_labels)
+        filter_to_requested = False
+        prompt_labels = requested
+        if 0 < len(requested) < 5:
+            anchors = [
+                a for a in _DISTRACTOR_ANCHORS
+                if match_target_label(a, requested) is None
+                and all(match_target_label(r, [a]) is None for r in requested)
+            ]
+            if anchors:
+                prompt_labels = requested + anchors
+                filter_to_requested = True
+
+        chunks = chunk_prompts(prompt_labels)
+        if filter_to_requested and len(chunks) > 1:
+            filter_to_requested = False
+            chunks = chunk_prompts(requested)
+
         found = []
         processor_size = self._processor_size(image_pil)
 
         use_cache = len(chunks) > 1
         tokenizer = getattr(self.processor, "tokenizer", None)
+        image_processor = getattr(self.processor, "image_processor", None)
         cached_pixel_inputs: dict[str, object] | None = None
         lock = getattr(self, "_chunk_cache_lock", None) or nullcontext()
 
@@ -172,7 +206,28 @@ class GroundingDinoEngine:
             for chunk in chunks:
                 prompt = ". ".join(chunk) + "."
 
-                if cached_pixel_inputs is not None and tokenizer is not None:
+                if image_processor is not None and tokenizer is not None:
+                    if cached_pixel_inputs is None:
+                        pixel_raw = image_processor(
+                            images=image_pil,
+                            size=processor_size,
+                            return_tensors="pt",
+                        )
+                        pixel_inputs = self._move_inputs(pixel_raw)
+                        if use_cache and "pixel_values" in pixel_inputs:
+                            cached_pixel_inputs = {
+                                k: pixel_inputs[k]
+                                for k in ("pixel_values", "pixel_mask")
+                                if k in pixel_inputs
+                            }
+                    else:
+                        pixel_inputs = cached_pixel_inputs
+
+                    text_inputs = self._tokenize_prompt_cached(prompt) or self._move_inputs(
+                        tokenizer(prompt, padding=True, truncation=True, return_tensors="pt")
+                    )
+                    inputs = {**pixel_inputs, **text_inputs}
+                elif cached_pixel_inputs is not None and tokenizer is not None:
                     text_inputs = self._tokenize_prompt_cached(prompt) or tokenizer(
                         prompt, padding=True, truncation=True, return_tensors="pt"
                     )
@@ -201,7 +256,13 @@ class GroundingDinoEngine:
                     text_threshold=text_threshold,
                     target_sizes=[(image_pil.height, image_pil.width)],
                 )
-                found.extend(self._extract_detections(results[0]))
+                extracted = self._extract_detections(results[0])
+                if filter_to_requested:
+                    extracted = [
+                        d for d in extracted
+                        if match_target_label(d.get("label", ""), requested) is not None
+                    ]
+                found.extend(extracted)
 
         logger.info("Grounding DINO detected %d objects", len(found))
         return found

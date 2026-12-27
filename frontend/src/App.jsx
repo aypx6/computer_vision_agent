@@ -12,7 +12,6 @@ export default function App() {
   const [status, setStatus] = useState({ online: false, models: null });
   const [query, setQuery] = useState("");
   const [profile, setProfile] = useState("balanced");
-  const [tiling, setTiling] = useState(false);
   const [applySignal, setApplySignal] = useState(0);
   const [error, setError] = useState("");
 
@@ -92,9 +91,6 @@ export default function App() {
           onApplyPrompt={handleApplyPrompt}
           profile={profile}
           onProfileChange={setProfile}
-          tiling={tiling}
-          onTilingChange={setTiling}
-          mode={mode}
         />
 
         {error && (
@@ -121,7 +117,7 @@ export default function App() {
               <ImageViewport
                 profile={profile}
                 query={query}
-                tiling={tiling}
+                tiling={profile === "high_recall"}
                 applySignal={applySignal}
                 selectedIndices={selectedIndices}
                 showAll={showAll}

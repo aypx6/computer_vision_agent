@@ -40,12 +40,11 @@ _LIVE_BROAD_CANDIDATES = [
 ]
 
 _BROAD_CANDIDATES = [
-    "furniture", "household object", "electronic device", "appliance",
-    "container", "tool", "plant", "flower", "animal", "vehicle",
-    "food", "fruit", "vegetable", "clothing", "shoe", "bag",
-    "book", "toy", "kitchenware", "lighting fixture", "decoration",
-    "coin", "banknote", "document", "sports equipment", "accessory",
-    "musical instrument", "building component", "artwork",
+    "person", "chair", "table", "couch", "bed",
+    "laptop", "monitor", "phone", "keyboard", "mouse",
+    "bottle", "cup", "bowl", "bag", "backpack",
+    "book", "clock", "lamp", "plant", "door",
+    "window", "tv", "vehicle", "animal", "food",
 ]
 
 
@@ -325,10 +324,19 @@ class VisionAgent:
                 max_words=5,
                 max_candidates=min(settings.max_candidates, 20),
             )
-        cap = max(settings.max_candidates, 40) if profile == "high_recall" else settings.max_candidates
+        if profile == "high_recall":
+            cap = max(settings.max_candidates, 40)
+            broad = _BROAD_CANDIDATES
+        elif len(candidate_labels) >= 5:
+            # Avoid padding long prompts with broad fallback labels when Florence already found 5+ nouns.
+            cap = min(settings.max_candidates, max(len(candidate_labels) + 5, 14))
+            broad = _BROAD_CANDIDATES[:10]
+        else:
+            cap = settings.max_candidates
+            broad = _BROAD_CANDIDATES
         return filter_candidate_labels(
             candidate_labels,
-            _BROAD_CANDIDATES,
+            broad,
             max_words=5,
             max_candidates=cap,
         )
@@ -445,6 +453,7 @@ class VisionAgent:
             )
             verified_count += 1
             if not crop_dets:
+                det["_zoom_unconfirmed"] = True
                 continue
             best = max(crop_dets, key=lambda d: float(d.get("confidence") or 0.0))
             best_conf = best.get("confidence")
@@ -668,6 +677,7 @@ class VisionAgent:
             raise RuntimeError("All enabled models failed: " + "; ".join(warnings))
 
         t_post = time.perf_counter()
+        img_area = max(1.0, float(w * h))
         clean = []
         for item in proposals:
             b = item.get("bounding_box", {})
@@ -675,6 +685,14 @@ class VisionAgent:
             x2, y2 = max(0., min(float(w), float(b.get("x2", 0)))), max(0., min(float(h), float(b.get("y2", 0))))
             if x2 <= x1 or y2 <= y1:
                 continue
+            if targeted and match_target_label(str(item.get("label", "")), parsed_targets) is None:
+                continue
+            conf_val = item.get("confidence")
+            if targeted and conf_val is not None:
+                area_ratio = ((x2 - x1) * (y2 - y1)) / img_area
+                # Absent targets often trigger weak full-frame background boxes.
+                if area_ratio >= 0.88 and float(conf_val) < 0.72:
+                    continue
             item["bounding_box"] = {"x1": x1, "y1": y1, "x2": x2, "y2": y2}
             item.setdefault("description", item.get("label"))
             item.setdefault("localized", item.get("source") != "florence2")
@@ -702,11 +720,21 @@ class VisionAgent:
             except Exception as exc:
                 logger.warning("Zoom verification skipped due to error: %s", exc)
 
+        if targeted:
+            detections = [d for d in detections if not d.pop("_zoom_unconfirmed", False)]
+        else:
+            for d in detections:
+                d.pop("_zoom_unconfirmed", None)
+
         default_floor = (
             settings.high_recall_box_threshold
             if profile == "high_recall"
             else settings.min_confidence_threshold
         )
+        if targeted:
+            # Enforce tighter floor on specific object searches to suppress absent-object hallucinations.
+            targeted_floor = 0.25 if profile == "high_recall" else 0.38
+            default_floor = max(default_floor, targeted_floor)
         detections = apply_class_thresholds(
             detections,
             parse_class_thresholds(settings.class_thresholds_json),

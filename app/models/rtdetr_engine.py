@@ -11,7 +11,7 @@ import torch
 from app.config.settings import settings
 from app.services.detection_merger import normalize_label
 from app.services.device import maybe_compile_model, resolve_runtime_device
-from app.services.targeting import match_target_label
+from app.services.targeting import has_attribute_modifier, match_target_label
 
 logger = logging.getLogger("vision_agent.rtdetr")
 
@@ -60,12 +60,15 @@ class RtDetrEngine:
         return {normalize_label(str(v)) for v in id2label.values() if str(v).strip()}
 
     def can_handle_targets(self, targets: Sequence[str]) -> bool:
-        """Return True when every requested prompt label exists inside RT-DETR's class vocabulary."""
+        """Return True when every requested target is an unmodified COCO class in RT-DETR's vocabulary."""
         vocab = self.supported_labels()
         if not targets or not vocab:
             return False
         vocab_list = sorted(vocab)
         for target in targets:
+            # Color, material, and state qualifiers require open-vocabulary Grounding DINO.
+            if has_attribute_modifier(target):
+                return False
             if match_target_label(target, vocab_list) is None and normalize_label(target) not in vocab:
                 return False
         return True
